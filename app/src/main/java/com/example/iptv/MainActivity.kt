@@ -103,6 +103,7 @@ fun App() {
         if (k !in pending) pending.add(k)
         scope.launch {
             try { data[k] = withContext(Dispatchers.IO) { Repo.fetch(c, k) } }
+            catch (e: OutOfMemoryError) { errs[k] = "This list is too large for this device to load." }
             catch (e: Exception) { errs[k] = e.message ?: "Couldn\u2019t load." }
             finally { pending.remove(k) }
         }
@@ -118,6 +119,8 @@ fun App() {
                 prefs.edit().putString("server", c.server).putString("user", c.user).putString("pass", c.pass).apply()
                 loginProgress = 1f; creds = c; syncTotal = 3
                 load(c, Kind.MOVIE); load(c, Kind.SERIES)
+            } catch (e: OutOfMemoryError) {
+                loginErr = "This playlist is very large and ran out of memory. Try again, or sign in with username and password instead of an M3U link."
             } catch (e: Exception) { loginErr = e.message ?: "Couldn\u2019t sign in." }
             loggingIn = false
         }

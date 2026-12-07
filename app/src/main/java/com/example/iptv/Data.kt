@@ -1,5 +1,7 @@
 package com.example.iptv
 
+import android.util.JsonReader
+import android.util.JsonToken
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -19,45 +21,74 @@ data class PlayItem(val title: String, val url: String, val live: Boolean, val r
 
 object Repo {
     private var m3uCache: Pair<String, List<Media>>? = null
+    private val streamBases = HashMap<String, String>()
 
     /** Blank username = server field is a full M3U link. Otherwise Xtream Codes API. */
     fun fetch(c: Creds, kind: Kind): List<Media> =
         if (c.user.isBlank()) m3u(c.server).filter { it.kind == kind } else xtream(c, kind)
 
-    private fun norm(s: String) = if (s.startsWith("http", true)) s else "http://$s"
+    fun clearCache() { m3uCache = null }
+
+    private fun norm(s: String): String { val t = s.trim(); return if (t.startsWith("http", true)) t else "http://$t" }
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
     private fun base(c: Creds) = norm(c.server).trimEnd('/')
     private fun api(c: Creds) = "${base(c)}/player_api.php?username=${enc(c.user)}&password=${enc(c.pass)}"
+    /** Where streams are served from: the panel's own address if it reports one, else what was typed. */
+    private fun streamBase(c: Creds) = streamBases[base(c)] ?: base(c)
 
-    fun get(url: String): String {
-        val c = try { URL(url).openConnection() as HttpURLConnection }
-        catch (e: java.net.MalformedURLException) { throw IOException("That doesn\u2019t look like a valid address.") }
-        c.connectTimeout = 15000
-        c.readTimeout = 90000
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) StreamerIPTV")
-        try {
+    /** Opens a connection, follows http/https redirects, and turns failures into readable messages. */
+    private fun open(url0: String): HttpURLConnection {
+        var url = url0
+        repeat(6) {
+            val c = try { URL(url).openConnection() as HttpURLConnection }
+            catch (e: java.net.MalformedURLException) { throw IOException("That doesn\u2019t look like a valid address.") }
+            c.connectTimeout = 15000
+            c.readTimeout = 90000
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) StreamerIPTV")
             val code = try { c.responseCode }
             catch (e: java.net.UnknownHostException) { throw IOException("Can\u2019t reach the server. Check the address and your internet connection.") }
             catch (e: java.net.ConnectException) { throw IOException("Can\u2019t reach the server. Check the address and your internet connection.") }
             catch (e: java.net.SocketTimeoutException) { throw IOException("The server took too long to respond. Try again.") }
-            if (code == 401 || code == 403) throw IOException("Username or password is incorrect.")
-            if (code !in 200..299) throw IOException("The server returned an error ($code).")
-            return c.inputStream.bufferedReader().use { it.readText() }
-        } finally { c.disconnect() }
+            catch (e: javax.net.ssl.SSLException) { throw IOException("Secure connection failed. Check the server address, or the date and time on this device.") }
+            catch (e: IOException) { throw IOException("Couldn\u2019t reach the server (${e.javaClass.simpleName}).") }
+            when {
+                code in 301..308 && code != 304 -> {
+                    val loc = c.getHeaderField("Location"); c.disconnect()
+                    if (loc == null) throw IOException("The server redirected without an address.")
+                    url = URL(URL(url), loc).toString()
+                }
+                code == 401 || code == 403 -> { c.disconnect(); throw IOException("Username or password is incorrect.") }
+                code !in 200..299 -> { c.disconnect(); throw IOException("The server returned an error ($code).") }
+                else -> return c
+            }
+        }
+        throw IOException("Too many redirects.")
+    }
+
+    fun get(url: String): String {
+        val c = open(url)
+        try { return c.inputStream.bufferedReader().use { it.readText() } } finally { c.disconnect() }
     }
 
     private fun list(url: String): JSONArray {
         val t = get(url).trim()
-        if (!t.startsWith("[")) throw IOException("Login failed, or this section isn't available on your server.")
+        if (!t.startsWith("[")) throw IOException("Login failed, or this section isn\u2019t available on your server.")
         return JSONArray(t)
     }
 
-    private fun str(o: JSONObject, k: String): String? = o.optString(k).ifBlank { null }
-    private fun rate(o: JSONObject): String? =
-        str(o, "rating")?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }
+    private fun readStr(r: JsonReader): String = when (r.peek()) {
+        JsonToken.NULL -> { r.nextNull(); "" }
+        JsonToken.STRING, JsonToken.NUMBER -> r.nextString()
+        JsonToken.BOOLEAN -> r.nextBoolean().toString()
+        else -> { r.skipValue(); "" }
+    }
+    private fun String?.nz(): String? = this?.takeIf { it.isNotBlank() }
+    private fun rate(s: String?): String? = s?.takeIf { (it.toDoubleOrNull() ?: 0.0) > 0.0 }
 
+    /** Streams the (possibly huge) JSON list so it never has to fit in memory as one string. */
     private fun xtream(c: Creds, kind: Kind): List<Media> {
-        val b = base(c); val api = api(c)
+        val api = api(c); val sb = streamBase(c)
         val (ca, la) = when (kind) {
             Kind.LIVE -> "get_live_categories" to "get_live_streams"
             Kind.MOVIE -> "get_vod_categories" to "get_vod_streams"
@@ -67,37 +98,73 @@ object Repo {
         list("$api&action=$ca").let { a ->
             for (i in 0 until a.length()) a.getJSONObject(i).let { cats[it.optString("category_id")] = it.optString("category_name") }
         }
-        val s = list("$api&action=$la")
-        return List(s.length()) { i ->
-            val o = s.getJSONObject(i)
-            val cat = cats[o.optString("category_id")] ?: "Other"
-            when (kind) {
-                Kind.LIVE -> {
-                    val id = o.optString("stream_id")
-                    Media("x$id", o.optString("name"), cat, str(o, "stream_icon"), kind, "$b/live/${c.user}/${c.pass}/$id.m3u8")
+        val out = ArrayList<Media>()
+        val conn = open("$api&action=$la")
+        try {
+            JsonReader(conn.inputStream.bufferedReader()).use { r ->
+                if (r.peek() != JsonToken.BEGIN_ARRAY) throw IOException("Login failed, or this section isn\u2019t available on your server.")
+                r.beginArray()
+                while (r.hasNext()) {
+                    if (r.peek() != JsonToken.BEGIN_OBJECT) { r.skipValue(); continue }
+                    r.beginObject()
+                    var sid = ""; var name = ""; var cid = ""; var icon = ""; var cover = ""; var ext = ""; var rating = ""; var plot = ""
+                    while (r.hasNext()) {
+                        when (r.nextName()) {
+                            "stream_id", "series_id" -> sid = readStr(r)
+                            "name" -> name = readStr(r)
+                            "category_id" -> cid = readStr(r)
+                            "stream_icon" -> icon = readStr(r)
+                            "cover" -> cover = readStr(r)
+                            "container_extension" -> ext = readStr(r)
+                            "rating" -> rating = readStr(r)
+                            "plot" -> plot = readStr(r)
+                            else -> r.skipValue()
+                        }
+                    }
+                    r.endObject()
+                    if (sid.isBlank()) continue
+                    val cat = cats[cid] ?: "Other"
+                    out.add(
+                        when (kind) {
+                            Kind.LIVE -> Media("x$sid", name, cat, icon.nz(), kind, "$sb/live/${c.user}/${c.pass}/$sid.m3u8")
+                            Kind.MOVIE -> Media("m$sid", name, cat, icon.nz(), kind, "$sb/movie/${c.user}/${c.pass}/$sid.${ext.ifBlank { "mp4" }}", rate(rating))
+                            Kind.SERIES -> Media("s$sid", name, cat, cover.nz(), kind, "", rate(rating), plot.nz())
+                        }
+                    )
                 }
-                Kind.MOVIE -> {
-                    val id = o.optString("stream_id")
-                    val ext = str(o, "container_extension") ?: "mp4"
-                    Media("m$id", o.optString("name"), cat, str(o, "stream_icon"), kind, "$b/movie/${c.user}/${c.pass}/$id.$ext", rate(o))
-                }
-                Kind.SERIES -> {
-                    val id = o.optString("series_id")
-                    Media("s$id", o.optString("name"), cat, str(o, "cover"), kind, "", rate(o), str(o, "plot"))
-                }
+                r.endArray()
             }
-        }
+        } finally { conn.disconnect() }
+        return out
     }
-
-    fun clearCache() { m3uCache = null }
 
     fun verify(c: Creds) {
         if (c.user.isBlank()) { m3u(c.server); return }
         val t = get(api(c)).trim()
-        val u = if (t.startsWith("{")) JSONObject(t).optJSONObject("user_info") else null
-        if (u == null) throw IOException("Login failed. Check the server address.")
+        val o = if (t.startsWith("{")) JSONObject(t) else null
+        val u = o?.optJSONObject("user_info") ?: throw IOException("Login failed. Check the server address.")
         if (u.optInt("auth", 0) != 1) throw IOException("Username or password is incorrect.")
         if (u.optString("status").equals("Expired", true)) throw IOException("Your subscription has expired.")
+        o.optJSONObject("server_info")?.let { s ->
+            val proto = s.optString("server_protocol").ifBlank { "http" }
+            val host = s.optString("url").trim().ifBlank { null }
+            val port = (if (proto == "https") s.optString("https_port") else s.optString("port")).trim()
+            if (host != null) {
+                val default = port.isBlank() || (proto == "https" && port == "443") || (proto == "http" && port == "80")
+                val candidate = "$proto://$host" + if (default) "" else ":$port"
+                val configured = URL(base(c))
+                val reported = runCatching { URL(candidate) }.getOrNull()
+                // Stream URLs include credentials. Don't send them to a different host or downgrade HTTPS.
+                if (reported != null &&
+                    reported.host.equals(configured.host, ignoreCase = true) &&
+                    reported.userInfo == null && reported.query == null && reported.ref == null &&
+                    (reported.path.isEmpty() || reported.path == "/") &&
+                    (reported.protocol == "https" || (reported.protocol == "http" && configured.protocol == "http"))
+                ) {
+                    streamBases[base(c)] = candidate.trimEnd('/')
+                }
+            }
+        }
     }
 
     private fun dec(s: String): String =
@@ -127,22 +194,23 @@ object Repo {
 
     fun episodes(c: Creds, seriesId: String): List<Episode> {
         val t = get("${api(c)}&action=get_series_info&series_id=$seriesId").trim()
-        if (!t.startsWith("{")) throw IOException("Couldn't load episodes.")
+        if (!t.startsWith("{")) throw IOException("Couldn\u2019t load episodes.")
         val eps = JSONObject(t).optJSONObject("episodes") ?: return emptyList()
+        val sb = streamBase(c)
         val out = ArrayList<Episode>()
         eps.keys().forEach { k ->
             val a = eps.optJSONArray(k) ?: return@forEach
             for (i in 0 until a.length()) {
                 val o = a.getJSONObject(i)
                 val id = o.optString("id")
-                val ext = str(o, "container_extension") ?: "mp4"
+                val ext = o.optString("container_extension").ifBlank { "mp4" }
                 out.add(
                     Episode(
-                        str(o, "title") ?: "Episode ${i + 1}",
+                        o.optString("title").ifBlank { "Episode ${i + 1}" },
                         o.optString("season").toIntOrNull() ?: k.toIntOrNull() ?: 1,
                         o.optString("episode_num").toIntOrNull() ?: (i + 1),
-                        "${base(c)}/series/${c.user}/${c.pass}/$id.$ext",
-                        o.optJSONObject("info")?.let { str(it, "movie_image") }
+                        "$sb/series/${c.user}/${c.pass}/$id.$ext",
+                        o.optJSONObject("info")?.optString("movie_image")?.ifBlank { null }
                     )
                 )
             }
@@ -153,28 +221,35 @@ object Repo {
     private fun attr(l: String, k: String) =
         Regex("$k=\"([^\"]*)\"").find(l)?.groupValues?.get(1)?.ifBlank { null }
 
+    /** Streams the playlist line by line so very large M3U files don't run the app out of memory. */
     private fun m3u(src: String): List<Media> {
         m3uCache?.let { if (it.first == src) return it.second }
         val out = ArrayList<Media>()
         var name = ""; var grp = "Other"; var logo: String? = null
-        get(norm(src)).lineSequence().map { it.trim() }.forEach { l ->
-            when {
-                l.startsWith("#EXTINF") -> {
-                    name = l.substringAfterLast(",").trim()
-                    grp = attr(l, "group-title") ?: "Other"
-                    logo = attr(l, "tvg-logo")
-                }
-                l.isNotEmpty() && !l.startsWith("#") -> {
-                    val k = when {
-                        "/movie/" in l -> Kind.MOVIE
-                        "/series/" in l -> Kind.SERIES
-                        else -> Kind.LIVE
+        val conn = open(norm(src))
+        try {
+            conn.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { raw ->
+                    val l = raw.trim()
+                    when {
+                        l.startsWith("#EXTINF") -> {
+                            name = l.substringAfterLast(",").trim()
+                            grp = attr(l, "group-title") ?: "Other"
+                            logo = attr(l, "tvg-logo")
+                        }
+                        l.isNotEmpty() && !l.startsWith("#") -> {
+                            val k = when {
+                                "/movie/" in l -> Kind.MOVIE
+                                "/series/" in l -> Kind.SERIES
+                                else -> Kind.LIVE
+                            }
+                            out.add(Media(l, name.ifBlank { l }, grp, logo, k, l))
+                            name = ""
+                        }
                     }
-                    out.add(Media(l, name.ifBlank { l }, grp, logo, k, l))
-                    name = ""
                 }
             }
-        }
+        } finally { conn.disconnect() }
         if (out.isEmpty()) throw IOException("No channels found in playlist.")
         m3uCache = src to out
         return out
