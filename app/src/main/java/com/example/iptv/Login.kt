@@ -1,6 +1,8 @@
 package com.example.iptv
 
 import android.content.SharedPreferences
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -10,7 +12,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -19,8 +24,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun LoginScreen(prefs: SharedPreferences, loading: Boolean, error: String?, onGo: (Creds) -> Unit) {
+fun LoginScreen(prefs: SharedPreferences, loading: Boolean, error: String?, status: String?, progress: Float, onGo: (Creds) -> Unit) {
     var m3u by remember { mutableStateOf((prefs.getString("server", "") ?: "").isNotBlank() && (prefs.getString("user", "") ?: "").isBlank()) }
     var server by remember { mutableStateOf(prefs.getString("server", "") ?: "") }
     var user by remember { mutableStateOf(prefs.getString("user", "") ?: "") }
@@ -28,13 +34,15 @@ fun LoginScreen(prefs: SharedPreferences, loading: Boolean, error: String?, onGo
     var local by remember { mutableStateOf<String?>(null) }
     val msg = local ?: error
     val sh = RoundedCornerShape(16.dp)
+    val kb = LocalSoftwareKeyboardController.current
+    val fm = LocalFocusManager.current
 
     fun go() {
         local = null
         when {
             server.isBlank() -> local = if (m3u) "Paste your M3U link." else "Enter your server address."
             !m3u && (user.isBlank() || pass.isBlank()) -> local = "Enter your username and password."
-            else -> onGo(Creds(server.trim(), if (m3u) "" else user.trim(), if (m3u) "" else pass.trim()))
+            else -> { kb?.hide(); fm.clearFocus(); onGo(Creds(server.trim(), if (m3u) "" else user.trim(), if (m3u) "" else pass.trim())) }
         }
     }
 
@@ -77,6 +85,13 @@ fun LoginScreen(prefs: SharedPreferences, loading: Boolean, error: String?, onGo
                 onClick = { m3u = !m3u; local = null }) {
                 Text(if (m3u) "Use username and password instead" else "Use an M3U link instead", fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(16.dp))
+            }
+            if (loading && status != null) {
+                val p by animateFloatAsState(progress, tween(400), label = "lp")
+                Text(status, color = C.t2, fontSize = 16.sp, modifier = Modifier.padding(top = 16.dp))
+                Box(Modifier.padding(top = 10.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(Color(0x4DFFFFFF))) {
+                    Box(Modifier.fillMaxWidth(p).fillMaxHeight().background(Color.White))
+                }
             }
         }
     }

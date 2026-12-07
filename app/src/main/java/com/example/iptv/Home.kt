@@ -20,7 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -55,6 +57,8 @@ fun HomeScreen(
     onSearch: (Kind?) -> Unit, onSettings: () -> Unit
 ) {
     var tab by remember { mutableIntStateOf(0) }
+    val navFocus = remember { FocusRequester() }
+    LaunchedEffect(enabled) { if (enabled) { delay(250); try { navFocus.requestFocus() } catch (_: Exception) {} } }
     val catSel = remember { mutableStateMapOf<Int, Int>() }
     val wx by produceState<Pair<Double, Int>?>(null) {
         while (true) {
@@ -70,7 +74,7 @@ fun HomeScreen(
     val favVod = remember(movies, series, favs.ids) { (movies.orEmpty() + series.orEmpty()).filter { it.id in favs.ids } }
 
     val heroItems: List<Media> = when (tab) {
-        0 -> favLive.take(4).ifEmpty { movies.orEmpty().take(4) }
+        0 -> favLive.take(4).ifEmpty { movies.orEmpty().take(4) }.ifEmpty { liveL.take(4) }
         1 -> liveL.take(4)
         2 -> movies.orEmpty().take(4)
         3 -> series.orEmpty().take(4)
@@ -87,11 +91,12 @@ fun HomeScreen(
     val cats = remember(list) { list.orEmpty().map { it.cat }.distinct() }
     val sel = catSel[tab] ?: 0
     val err = kind?.let { errs[it] }
-    val shelves: List<Shelf> = remember(tab, list, sel, favLive, favVod, recents) {
+    val shelves: List<Shelf> = remember(tab, list, sel, favLive, favVod, recents, liveL) {
         when {
             tab == 0 -> listOfNotNull(
                 favLive.takeIf { it.isNotEmpty() }?.let { Shelf("Favourite Channels", it) },
                 favVod.takeIf { it.isNotEmpty() }?.let { Shelf("Favourite Movies & Shows", it) })
+                .ifEmpty { listOfNotNull(liveL.takeIf { it.isNotEmpty() }?.let { Shelf("Suggested channels \u00b7 hold OK to add a favourite", it.take(30)) }) }
             tab == 4 -> listOfNotNull(
                 (favLive + favVod).takeIf { it.isNotEmpty() }?.let { Shelf("Favourites", it) },
                 recents.takeIf { it.isNotEmpty() }?.let { Shelf("Recently Watched", it) })
@@ -128,7 +133,7 @@ fun HomeScreen(
                 else -> items(shelves) { sh -> ShelfRow(sh.title, sh.items, epg, now, cfg, playLive, open, onHold) }
             }
         }
-        TopBar(tab, { tab = it }, cfg, creds, now, wx, { onSearch(kind) }, onSettings)
+        TopBar(tab, { tab = it }, cfg, creds, now, wx, navFocus, { onSearch(kind) }, onSettings)
     }
 }
 
@@ -144,7 +149,7 @@ fun Estate(title: String, text: String, button: String? = null, onClick: () -> U
 
 @Composable
 private fun TopBar(
-    tab: Int, onTab: (Int) -> Unit, cfg: Cfg, creds: Creds, now: Long, wx: Pair<Double, Int>?,
+    tab: Int, onTab: (Int) -> Unit, cfg: Cfg, creds: Creds, now: Long, wx: Pair<Double, Int>?, firstFocus: FocusRequester,
     onSearch: () -> Unit, onSettings: () -> Unit
 ) {
     val who = cfg.name.ifBlank { creds.user }
@@ -164,7 +169,7 @@ private fun TopBar(
         }
         Row(Modifier.align(Alignment.Center).glass(RoundedCornerShape(50)).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             TABS.forEachIndexed { i, t ->
-                Foc(shape = RoundedCornerShape(50), restBg = if (i == tab) Color(0x29FFFFFF) else Color.Transparent, focusBg = Color(0x40FFFFFF), onClick = { onTab(i) }) {
+                Foc(if (i == 0) Modifier.focusRequester(firstFocus) else Modifier, shape = RoundedCornerShape(50), restBg = if (i == tab) Color(0x29FFFFFF) else Color.Transparent, focusBg = Color(0x40FFFFFF), onClick = { onTab(i) }) {
                     Text(t, color = if (i == tab) Color.White else C.t2, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                         modifier = Modifier.padding(horizontal = 28.dp, vertical = 12.dp))
                 }

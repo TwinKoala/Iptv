@@ -89,6 +89,8 @@ object Repo {
         }
     }
 
+    fun clearCache() { m3uCache = null }
+
     fun verify(c: Creds) {
         if (c.user.isBlank()) { m3u(c.server); return }
         val t = get(api(c)).trim()

@@ -142,6 +142,7 @@ private fun <T> cycle(cur: T, opts: List<T>, d: Int): T = opts[(opts.indexOf(cur
 @Composable
 fun SettingsScreen(
     cfg: Cfg, favs: Favs, counts: Triple<Int, Int, Int>, enabled: Boolean,
+    lastSync: Long, syncing: Boolean, onSync: () -> Unit,
     onSignOut: () -> Unit, onClose: () -> Unit
 ) {
     BackHandler(enabled = enabled, onBack = onClose)
@@ -171,6 +172,7 @@ fun SettingsScreen(
             item { SRow("Subtitles", cfg.subs, { d -> cfg.subs = cycle(cfg.subs, listOf("Off", "English", "Swedish"), d); cfg.save() }) }
             item { SRow("Audio language", cfg.audio, { d -> cfg.audio = cycle(cfg.audio, listOf("Original", "English", "Swedish"), d); cfg.save() }) }
             item { SRow("Sort live channels", if (cfg.sortName) "Name" else "Channel number", { cfg.sortName = !cfg.sortName; cfg.save() }) }
+            item { SRow("Sync library", if (syncing) "Syncing\u2026" else if (lastSync > 0) "Last synced ${fmtTime(lastSync, cfg.h24)}" else "Not synced yet", { if (!syncing) onSync() }) }
             item { SRow("Clear favourites", "${favs.ids.size} saved", { favs.clear(); note = "Favourites cleared." }) }
             item { SRow("Sign out", "", { onSignOut() }) }
             item { SRow("About", "${counts.first} channels \u00b7 ${counts.second} movies \u00b7 ${counts.third} shows", { }) }

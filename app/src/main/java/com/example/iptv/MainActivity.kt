@@ -61,6 +61,8 @@ fun App() {
     var creds by remember { mutableStateOf<Creds?>(null) }
     var loggingIn by remember { mutableStateOf(false) }
     var loginErr by remember { mutableStateOf<String?>(null) }
+    var loginStatus by remember { mutableStateOf<String?>(null) }
+    var loginProgress by remember { mutableFloatStateOf(0f) }
     val data = remember { mutableStateMapOf<Kind, List<Media>>() }
     val errs = remember { mutableStateMapOf<Kind, String>() }
     val epg = remember { mutableStateMapOf<String, List<Prog>>() }
@@ -89,21 +91,32 @@ fun App() {
         onDispose { try { cm.unregisterNetworkCallback(cb) } catch (_: Exception) {} }
     }
 
+    val pending = remember { mutableStateListOf<Kind>() }
+    var syncTotal by remember { mutableIntStateOf(0) }
+    var lastSync by remember { mutableLongStateOf(0L) }
+    var showDone by remember { mutableStateOf(false) }
+    LaunchedEffect(pending.isEmpty()) {
+        if (pending.isEmpty() && syncTotal > 0) { lastSync = System.currentTimeMillis(); showDone = true; delay(2000); showDone = false }
+    }
     fun load(c: Creds, k: Kind) {
         errs.remove(k)
+        if (k !in pending) pending.add(k)
         scope.launch {
             try { data[k] = withContext(Dispatchers.IO) { Repo.fetch(c, k) } }
             catch (e: Exception) { errs[k] = e.message ?: "Couldn\u2019t load." }
+            finally { pending.remove(k) }
         }
     }
+    fun syncAll(c: Creds) { Repo.clearCache(); syncTotal = 3; Kind.values().forEach { load(c, it) } }
     fun login(c: Creds) {
-        loggingIn = true; loginErr = null
+        loggingIn = true; loginErr = null; loginStatus = "Checking your account\u2026"; loginProgress = 0.15f
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { Repo.verify(c) }
+                loginStatus = "Loading channels\u2026"; loginProgress = 0.55f
                 data[Kind.LIVE] = withContext(Dispatchers.IO) { Repo.fetch(c, Kind.LIVE) }
                 prefs.edit().putString("server", c.server).putString("user", c.user).putString("pass", c.pass).apply()
-                creds = c
+                loginProgress = 1f; creds = c; syncTotal = 3
                 load(c, Kind.MOVIE); load(c, Kind.SERIES)
             } catch (e: Exception) { loginErr = e.message ?: "Couldn\u2019t sign in." }
             loggingIn = false
@@ -159,13 +172,13 @@ fun App() {
 
     Box(Modifier.fillMaxSize().background(C.bg)) {
         if (c == null || data[Kind.LIVE] == null) {
-            LoginScreen(prefs, loggingIn, loginErr) { login(it) }
+            LoginScreen(prefs, loggingIn, loginErr, loginStatus, loginProgress) { login(it) }
         } else {
             HomeScreen(c, cfg, favs, top == Top.HOME, now, data, errs, epg, recents, { needEpg(it) }, { load(c, it) },
                 { playLive(it) }, { openItem(it) }, { hold = it }, { k -> search = k; searching = true }, { settings = true })
             if (searching) SearchScreen(search, data, epg, now, cfg, top == Top.SEARCH, { needEpg(it) }, { playLive(it) }, { openItem(it) }, { hold = it }) { searching = false }
             if (settings) SettingsScreen(cfg, favs,
-                Triple(data[Kind.LIVE].orEmpty().size, data[Kind.MOVIE].orEmpty().size, data[Kind.SERIES].orEmpty().size), top == Top.SETTINGS,
+                Triple(data[Kind.LIVE].orEmpty().size, data[Kind.MOVIE].orEmpty().size, data[Kind.SERIES].orEmpty().size), top == Top.SETTINGS, lastSync, pending.isNotEmpty(), { syncAll(c) },
                 onSignOut = {
                     prefs.edit().remove("server").remove("user").remove("pass").apply()
                     settings = false; creds = null; data.clear(); errs.clear(); epg.clear()
@@ -181,6 +194,10 @@ fun App() {
             live?.let { (l, i) -> LivePlayer(l, i, epg, now, cfg, online, { needEpg(it) }) { live = null } }
             hold?.let { m -> HoldMenu(m, m.id in favs.ids, { favs.toggle(m.id) }) { hold = null } }
         }
+        AnimatedVisibility(
+            creds != null && (pending.isNotEmpty() || showDone) && (top == Top.HOME || top == Top.SETTINGS || top == Top.SEARCH),
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 48.dp), enter = fadeIn(), exit = fadeOut()
+        ) { SyncBar(pending.toList(), syncTotal, pending.isEmpty()) }
         AnimatedVisibility(!online, Modifier.align(Alignment.TopCenter).padding(top = 128.dp), enter = fadeIn(), exit = fadeOut()) {
             Text("No internet connection \u00b7 Showing saved content", color = Color(0xFFFFD9A0), fontSize = 18.sp,
                 modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xCC3A2A10)).padding(horizontal = 22.dp, vertical = 10.dp))
