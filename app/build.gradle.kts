@@ -9,8 +9,8 @@ android {
         applicationId = "com.example.iptv"
         minSdk = 23
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
     }
     buildTypes {
         release {
@@ -39,4 +39,5 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.4.1")
     implementation("io.coil-kt:coil-compose:2.6.0")
     implementation("androidx.profileinstaller:profileinstaller:1.3.1")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 }

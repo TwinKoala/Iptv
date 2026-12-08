@@ -44,12 +44,13 @@ class Cfg(private val p: SharedPreferences) {
     var rotate by mutableStateOf(p.getBoolean("s_rot", true))
     var ts by mutableStateOf(p.getBoolean("s_ts", false))
     var sortName by mutableStateOf(p.getBoolean("s_sort", false))
+    var dailySync by mutableStateOf(p.getBoolean("s_daily", true))
     var subs by mutableStateOf(p.getString("s_subs", "Off") ?: "Off")
     var audio by mutableStateOf(p.getString("s_aud", "Original") ?: "Original")
     fun save() {
         p.edit().putString("s_name", name).putBoolean("s_greet", greet).putBoolean("s_weather", weather)
             .putBoolean("s_f", fahrenheit).putBoolean("s_h24", h24).putBoolean("s_rot", rotate)
-            .putBoolean("s_ts", ts).putBoolean("s_sort", sortName).putString("s_subs", subs).putString("s_aud", audio).apply()
+            .putBoolean("s_ts", ts).putBoolean("s_sort", sortName).putBoolean("s_daily", dailySync).putString("s_subs", subs).putString("s_aud", audio).apply()
     }
 }
 

@@ -24,6 +24,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/** Shown while a saved library opens, instead of the sign-in form. */
+@Composable
+fun Splash(status: String?) = Box(Modifier.fillMaxSize().background(C.bg), contentAlignment = Alignment.Center) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(72.dp).clip(CircleShape).background(Color.White), contentAlignment = Alignment.Center) {
+            Text("S", color = C.bg, fontSize = 36.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(24.dp))
+        Text("Streamer", fontSize = 40.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Text(status ?: "Opening your library\u2026", color = C.t2, fontSize = 20.sp)
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun LoginScreen(prefs: SharedPreferences, loading: Boolean, error: String?, status: String?, progress: Float, onGo: (Creds) -> Unit) {

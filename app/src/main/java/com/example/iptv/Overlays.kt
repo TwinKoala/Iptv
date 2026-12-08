@@ -148,6 +148,7 @@ fun SettingsScreen(
     onSignOut: () -> Unit, onClose: () -> Unit
 ) {
     BackHandler(enabled = enabled, onBack = onClose)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     var editName by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(note) { if (note != null) { delay(2500); note = null } }
@@ -175,6 +176,7 @@ fun SettingsScreen(
             item { SRow("Audio language", cfg.audio, { d -> cfg.audio = cycle(cfg.audio, listOf("Original", "English", "Swedish"), d); cfg.save() }) }
             item { SRow("Sort live channels", if (cfg.sortName) "Name" else "Channel number", { cfg.sortName = !cfg.sortName; cfg.save() }) }
             item { SRow("Sync library", if (syncing) "Syncing\u2026" else if (lastSync > 0) "Last synced ${fmtTime(lastSync, cfg.h24)}" else "Not synced yet", { if (!syncing) onSync() }) }
+            item { SRow("Daily background sync", onOff(cfg.dailySync), { cfg.dailySync = !cfg.dailySync; cfg.save(); SyncWorker.schedule(ctx, cfg.dailySync) }) }
             item { SRow("Clear favourites", "${favs.ids.size} saved", { favs.clear(); note = "Favourites cleared." }) }
             item { SRow("Sign out", "", { onSignOut() }) }
             item { SRow("About", "${counts.first} channels \u00b7 ${counts.second} movies \u00b7 ${counts.third} shows", { }) }

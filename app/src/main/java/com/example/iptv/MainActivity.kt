@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Design at 1920x1080: 1dp = 1 design px on any TV resolution.
         val density = resources.displayMetrics.widthPixels / 1920f
+        coil.Coil.setImageLoader(coil.ImageLoader.Builder(this).memoryCache { coil.memory.MemoryCache.Builder(this).maxSizePercent(0.12).build() }.build())
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(density, 1f)) {
                 MaterialTheme(colorScheme = darkColorScheme(primary = Color.White)) {
@@ -55,12 +56,14 @@ fun App() {
     val ctx = LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("iptv", Context.MODE_PRIVATE) }
     val cfg = remember { Cfg(prefs) }
+    val dir = ctx.noBackupFilesDir
     val favs = remember { Favs(prefs) }
     val scope = rememberCoroutineScope()
 
     var creds by remember { mutableStateOf<Creds?>(null) }
     var loggingIn by remember { mutableStateOf(false) }
     var loginErr by remember { mutableStateOf<String?>(null) }
+    var starting by remember { mutableStateOf(prefs.getString("server", null) != null) }
     var loginStatus by remember { mutableStateOf<String?>(null) }
     var loginProgress by remember { mutableFloatStateOf(0f) }
     val data = remember { mutableStateMapOf<Kind, List<Media>>() }
@@ -102,33 +105,74 @@ fun App() {
         errs.remove(k)
         if (k !in pending) pending.add(k)
         scope.launch {
-            try { data[k] = withContext(Dispatchers.IO) { Repo.fetch(c, k) } }
+            try {
+                val l = withContext(Dispatchers.IO) { Repo.fetch(c, k) }
+                data[k] = l
+                withContext(Dispatchers.IO) { Cache.save(dir, c, k, l) }
+                prefs.edit().putLong("synced_" + Cache.key(c), System.currentTimeMillis()).apply()
+            }
             catch (e: OutOfMemoryError) { errs[k] = "This list is too large for this device to load." }
             catch (e: Exception) { errs[k] = e.message ?: "Couldn\u2019t load." }
             finally { pending.remove(k) }
         }
     }
     fun syncAll(c: Creds) { Repo.clearCache(); syncTotal = 3; Kind.values().forEach { load(c, it) } }
-    fun login(c: Creds) {
+    /** Quietly refreshes the lists when they are old. Never runs while a stream is playing. */
+    fun silentRefresh(c: Creds) {
+        scope.launch {
+            delay(15_000)
+            for (k in Kind.values()) {
+                while (creds == c && (live != null || vod != null)) delay(5_000)
+                if (creds != c) return@launch
+                try {
+                    val l = withContext(Dispatchers.IO) { Repo.fetch(c, k) }
+                    if (creds != c) return@launch
+                    data[k] = l
+                    withContext(Dispatchers.IO) { Cache.save(dir, c, k, l) }
+                } catch (_: Throwable) {}
+            }
+            lastSync = System.currentTimeMillis()
+            prefs.edit().putLong("synced_" + Cache.key(c), lastSync).apply()
+        }
+    }
+    fun login(c: Creds, restoreSaved: Boolean = false) {
         loggingIn = true; loginErr = null; loginStatus = "Checking your account\u2026"; loginProgress = 0.15f
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { Repo.verify(c) }
-                loginStatus = "Loading channels\u2026"; loginProgress = 0.55f
-                data[Kind.LIVE] = withContext(Dispatchers.IO) { Repo.fetch(c, Kind.LIVE) }
-                prefs.edit().putString("server", c.server).putString("user", c.user).putString("pass", c.pass).apply()
-                loginProgress = 1f; creds = c; syncTotal = 3
-                load(c, Kind.MOVIE); load(c, Kind.SERIES)
+                val cachedLive = if (restoreSaved) withContext(Dispatchers.IO) { Cache.load(dir, c, Kind.LIVE) } else null
+                if (cachedLive != null) {
+                    // Synced before: open straight away, no progress bar.
+                    data[Kind.LIVE] = cachedLive
+                    prefs.edit().putString("server", c.server).putString("user", c.user).putString("pass", c.pass).apply()
+                    lastSync = prefs.getLong("synced_" + Cache.key(c), 0L)
+                    creds = c
+                    launch(Dispatchers.IO) { try { Repo.verify(c) } catch (_: Throwable) {} }
+                    for (k in listOf(Kind.MOVIE, Kind.SERIES)) {
+                        val cl = withContext(Dispatchers.IO) { Cache.load(dir, c, k) }
+                        if (cl != null) data[k] = cl else { syncTotal = 3; load(c, k) }
+                    }
+                    if (System.currentTimeMillis() - lastSync > 24 * 3600_000L) silentRefresh(c)
+                } else {
+                    withContext(Dispatchers.IO) { Repo.verify(c) }
+                    loginStatus = "Loading channels\u2026"; loginProgress = 0.55f
+                    val l = withContext(Dispatchers.IO) { Repo.fetch(c, Kind.LIVE) }
+                    data[Kind.LIVE] = l
+                    withContext(Dispatchers.IO) { Cache.save(dir, c, Kind.LIVE, l) }
+                    prefs.edit().putString("server", c.server).putString("user", c.user).putString("pass", c.pass).apply()
+                    loginProgress = 1f; creds = c; syncTotal = 3
+                    load(c, Kind.MOVIE); load(c, Kind.SERIES)
+                }
             } catch (e: OutOfMemoryError) {
                 loginErr = "This playlist is very large and ran out of memory. Try again, or sign in with username and password instead of an M3U link."
             } catch (e: Exception) { loginErr = e.message ?: "Couldn\u2019t sign in." }
-            loggingIn = false
+            loggingIn = false; starting = false
         }
     }
     LaunchedEffect(Unit) {
         val s = prefs.getString("server", null)
-        if (s != null) login(Creds(s, prefs.getString("user", "") ?: "", prefs.getString("pass", "") ?: ""))
+        if (s != null) login(Creds(s, prefs.getString("user", "") ?: "", prefs.getString("pass", "") ?: ""), restoreSaved = true)
     }
+    LaunchedEffect(creds) { SyncWorker.schedule(ctx, creds != null && cfg.dailySync) }
     LaunchedEffect(online) { val c = creds; if (online && c != null) Kind.values().filter { it in errs }.forEach { load(c, it) } }
 
     fun needEpg(items: List<Media>) {
@@ -175,7 +219,8 @@ fun App() {
 
     Box(Modifier.fillMaxSize().background(C.bg)) {
         if (c == null || data[Kind.LIVE] == null) {
-            LoginScreen(prefs, loggingIn, loginErr, loginStatus, loginProgress) { login(it) }
+            if (starting && loginErr == null) Splash(loginStatus)
+            else LoginScreen(prefs, loggingIn, loginErr, loginStatus, loginProgress) { login(it) }
         } else {
             HomeScreen(c, cfg, favs, top == Top.HOME, now, data, errs, epg, recents, { needEpg(it) }, { load(c, it) },
                 { playLive(it) }, { openItem(it) }, { hold = it }, { k -> search = k; searching = true }, { settings = true })
@@ -184,6 +229,8 @@ fun App() {
                 Triple(data[Kind.LIVE].orEmpty().size, data[Kind.MOVIE].orEmpty().size, data[Kind.SERIES].orEmpty().size), top == Top.SETTINGS, lastSync, pending.isNotEmpty(), { syncAll(c) },
                 onSignOut = {
                     prefs.edit().remove("server").remove("user").remove("pass").apply()
+                    SyncWorker.schedule(ctx, false)
+                    Cache.clear(dir)
                     settings = false; creds = null; data.clear(); errs.clear(); epg.clear()
                 }, onClose = { settings = false })
             detail?.let { m ->

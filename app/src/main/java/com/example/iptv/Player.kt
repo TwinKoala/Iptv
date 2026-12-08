@@ -38,6 +38,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
@@ -64,7 +66,11 @@ fun LivePlayer(
     var buffering by remember { mutableStateOf(true) }
     var retryTick by remember { mutableIntStateOf(0) }
     var zap by remember { mutableStateOf(false) }
-    val player = remember { ExoPlayer.Builder(ctx).build() }
+    val player = remember {
+        ExoPlayer.Builder(ctx, DefaultRenderersFactory(ctx).setEnableDecoderFallback(true))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(4000, 20000, 2000, 4000).build()).build()
+            .also { p -> p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setForceHighestSupportedBitrate(true).setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE).setMaxVideoBitrate(Int.MAX_VALUE).build() }
+    }
     val root = remember { FocusRequester() }
     val retryFr = remember { FocusRequester() }
     val rowFr = remember { FocusRequester() }
@@ -87,11 +93,15 @@ fun LivePlayer(
         player.addListener(l)
         onDispose { player.removeListener(l); player.release() }
     }
+    var started by remember { mutableStateOf(false) }
     LaunchedEffect(idx, retryTick) {
         err = false
+        infoTick++; zap = true
+        if (started) delay(350)   // wait a moment so fast channel flicking doesn't hammer the decoder
+        started = true
+        player.stop()
         player.setMediaItem(MediaItem.fromUri(streamUrl(list[idx], cfg.ts)))
         player.prepare(); player.playWhenReady = true
-        infoTick++; zap = true
         needEpg(listOf(list[idx]))
         delay(1800); zap = false
     }
@@ -170,7 +180,7 @@ fun LivePlayer(
             enter = fadeIn(tween(300)) + slideInHorizontally(tween(400)) { it / 8 }, exit = fadeOut(tween(600))) {
             val ls = rememberLazyListState()
             LaunchedEffect(Unit) { ls.scrollToItem(maxOf(0, idx - 2)) }
-            LaunchedEffect(ls.firstVisibleItemIndex) { needEpg(list.drop(ls.firstVisibleItemIndex).take(10)) }
+            LaunchedEffect(ls.firstVisibleItemIndex) { needEpg(list.subList(ls.firstVisibleItemIndex.coerceIn(0, list.size), minOf(list.size, ls.firstVisibleItemIndex + 10))) }
             Column(Modifier.width(760.dp).fillMaxHeight().background(Color(0xCC121218)).padding(horizontal = 56.dp, vertical = 80.dp)) {
                 Text("Live Guide", fontSize = 28.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 24.dp))
                 LazyColumn(state = ls, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -228,7 +238,9 @@ fun VodPlayer(items: List<PlayItem>, start: Int, onBack: () -> Unit) {
     var playing by remember { mutableStateOf(true) }
     var pos by remember { mutableLongStateOf(0L) }
     var dur by remember { mutableLongStateOf(0L) }
-    val player = remember { ExoPlayer.Builder(ctx).build() }
+    val player = remember {
+        ExoPlayer.Builder(ctx).build().also { p -> p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setForceHighestSupportedBitrate(true).setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE).setMaxVideoBitrate(Int.MAX_VALUE).build() }
+    }
     val focus = remember { FocusRequester() }
     val retryFr = remember { FocusRequester() }
 
