@@ -84,6 +84,8 @@ fun SearchScreen(
     }
     LaunchedEffect(shelves) { needEpg(shelves.flatMap { it.items }.filter { it.kind == Kind.LIVE }.take(30)) }
     val first = remember { FocusRequester() }
+    val firstResult = remember { FocusRequester() }
+    val resDown = if (shelves.isNotEmpty()) Modifier.focusProperties { down = firstResult } else Modifier
     LaunchedEffect(Unit) { delay(120); try { first.requestFocus() } catch (_: Exception) {} }
 
     Column(Modifier.fillMaxSize().background(C.bg).focusProperties { canFocus = enabled }.padding(top = 110.dp)) {
@@ -96,20 +98,20 @@ fun SearchScreen(
             listOf("1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM").forEachIndexed { ri, row ->
                 Row(Modifier.padding(start = listOf(0, 0, 32, 64)[ri].dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     row.forEach { ch ->
-                        KeyBtn(ch.toString(), 64.dp, if (ri == 1 && ch == 'Q') Modifier.focusRequester(first) else Modifier) {
+                        KeyBtn(ch.toString(), 64.dp, (if (ri == 1 && ch == 'Q') Modifier.focusRequester(first) else Modifier).then(if (ri == 3) resDown else Modifier)) {
                             if (q.length < 24) q += ch.lowercaseChar()
                         }
                     }
                     if (ri == 3) {
-                        KeyBtn("Space", 192.dp) { if (q.length < 24) q += " " }
-                        KeyBtn("\u232b", 120.dp) { q = q.dropLast(1) }
+                        KeyBtn("Space", 192.dp, resDown) { if (q.length < 24) q += " " }
+                        KeyBtn("\u232b", 120.dp, resDown) { q = q.dropLast(1) }
                     }
                 }
             }
         }
         if (shelves.isEmpty()) Text("No results for \u201c$q\u201d", color = C.t2, fontSize = 22.sp, modifier = Modifier.padding(horizontal = 80.dp, vertical = 40.dp))
         else LazyColumn(Modifier.weight(1f)) {
-            items(shelves) { sh -> ShelfRow(sh.title, sh.items, epg, now, cfg, playLive, open, onHold) }
+            itemsIndexed(shelves) { si, sh -> ShelfRow(sh.title, sh.items, epg, now, cfg, playLive, open, onHold, if (si == 0) firstResult else null) }
         }
     }
 }
@@ -200,7 +202,7 @@ fun MovieDetail(m: Media, fav: Boolean, enabled: Boolean, onPlay: () -> Unit, on
     LaunchedEffect(Unit) { delay(120); try { fr.requestFocus() } catch (_: Exception) {} }
     Box(Modifier.fillMaxSize().background(C.bg).focusProperties { canFocus = enabled }) {
         GenArt(m.name, Modifier.fillMaxSize())
-        if (m.img != null) AsyncImage(m.img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().blur(28.dp).alpha(0.6f))
+        if (m.img != null) AsyncImage(m.img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.5f))
         Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to C.bg, 0.2f to C.bg, 0.75f to Color.Transparent)))
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Transparent, 0.5f to Color.Transparent, 1f to C.bg)))
         Column(Modifier.align(Alignment.CenterStart).padding(start = 80.dp).width(900.dp)) {

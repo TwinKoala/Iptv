@@ -121,7 +121,9 @@ fun LivePlayer(
         AndroidView(factory = {
             PlayerView(it).apply { this.player = player; useController = false; isFocusable = false; keepScreenOn = true }
         }, modifier = Modifier.fillMaxSize())
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color(0x8C0D0D11), 0.22f to Color.Transparent, 0.52f to Color.Transparent, 1f to Color(0xEB0D0D11))))
+        AnimatedVisibility(info || guide || err, enter = fadeIn(tween(400)), exit = fadeOut(tween(600))) {
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color(0x8C0D0D11), 0.22f to Color.Transparent, 0.52f to Color.Transparent, 1f to Color(0xEB0D0D11))))
+        }
         if (buffering && !err) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
 
         AnimatedVisibility(zap, Modifier.align(Alignment.TopEnd).padding(top = 96.dp, end = 80.dp), enter = fadeIn(), exit = fadeOut()) {

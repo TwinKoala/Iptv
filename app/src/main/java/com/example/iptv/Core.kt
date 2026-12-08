@@ -75,11 +75,19 @@ fun GenArt(seed: String, modifier: Modifier = Modifier) {
 @Composable
 fun Art(url: String?, seed: String, modifier: Modifier = Modifier, fit: Boolean = false) {
     androidx.compose.foundation.layout.Box(modifier) {
-        GenArt(seed, Modifier.fillMaxSize())
-        if (url != null) AsyncImage(
-            url, null, contentScale = if (fit) ContentScale.Fit else ContentScale.Crop,
-            modifier = if (fit) Modifier.fillMaxSize().padding(40.dp) else Modifier.fillMaxSize()
-        )
+        if (fit) {
+            // Channel logo: neutral tile, logo centred, no coloured square behind it.
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().background(Color(0xFF22222A)))
+            if (url != null) AsyncImage(url, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(36.dp))
+            else Text(
+                seed.split(" ").filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1).uppercase() },
+                fontSize = 44.sp, fontWeight = FontWeight.Bold, color = Color(0x66FFFFFF),
+                modifier = Modifier.align(androidx.compose.ui.Alignment.Center)
+            )
+        } else {
+            GenArt(seed, Modifier.fillMaxSize())
+            if (url != null) AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
     }
 }
 
@@ -125,8 +133,8 @@ fun Foc(
 }
 
 @Composable
-fun Pill(text: String, selected: Boolean, onClick: () -> Unit) =
-    Foc(shape = RoundedCornerShape(50), restBg = if (selected) Color.White else C.glass,
+fun Pill(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) =
+    Foc(modifier, shape = RoundedCornerShape(50), restBg = if (selected) Color.White else C.glass,
         focusBg = if (selected) Color.White else Color(0x40FFFFFF), onClick = onClick) {
         Text(text, color = if (selected) C.bg else Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
             maxLines = 1, modifier = Modifier.padding(horizontal = 26.dp, vertical = 12.dp))

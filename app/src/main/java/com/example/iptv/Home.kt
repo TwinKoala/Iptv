@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -58,6 +59,9 @@ fun HomeScreen(
 ) {
     var tab by remember { mutableIntStateOf(0) }
     val navFocus = remember { FocusRequester() }
+    val heroFocus = remember { FocusRequester() }
+    val chipFirst = remember { FocusRequester() }
+    val firstCard = remember { FocusRequester() }
     LaunchedEffect(enabled) { if (enabled) { delay(250); try { navFocus.requestFocus() } catch (_: Exception) {} } }
     val catSel = remember { mutableStateMapOf<Int, Int>() }
     val wx by produceState<Pair<Double, Int>?>(null) {
@@ -101,12 +105,16 @@ fun HomeScreen(
                 (favLive + favVod).takeIf { it.isNotEmpty() }?.let { Shelf("Favourites", it) },
                 recents.takeIf { it.isNotEmpty() }?.let { Shelf("Recently Watched", it) })
             list == null -> emptyList()
-            sel == 0 -> cats.take(40).map { c -> Shelf(c, list.filter { it.cat == c }.take(30)) }
+            sel == 0 -> cats.take(25).map { c -> Shelf(c, list.filter { it.cat == c }.take(20)) }
             else -> list.filter { it.cat == cats.getOrNull(sel - 1) }.chunked(8).mapIndexed { i, ch ->
                 Shelf(if (i == 0) cats[sel - 1] else "${cats[sel - 1]} \u00b7 more", ch)
             }
         }
     }
+    val hasChips = kind != null && err == null && list != null
+    val chipDown = if (shelves.isNotEmpty()) firstCard else FocusRequester.Default
+    val afterHero = if (hasChips) chipFirst else chipDown
+    val afterTop = if (hero != null) heroFocus else afterHero
     LaunchedEffect(shelves, hero) {
         needEpg((shelves.flatMap { it.items }.filter { it.kind == Kind.LIVE }.take(40)) + listOfNotNull(hero).filter { it.kind == Kind.LIVE })
     }
@@ -114,14 +122,14 @@ fun HomeScreen(
     Box(Modifier.fillMaxSize().background(C.bg).focusProperties { canFocus = enabled }) {
         LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
             item(key = "hero") {
-                Hero(hero, heroItems.size, heroIdx % maxOf(1, heroItems.size), epg, now, hero != null && hero.id in favs.ids,
+                Hero(hero, heroItems.size, heroIdx % maxOf(1, heroItems.size), epg, now, hero != null && hero.id in favs.ids, heroFocus, afterHero,
                     onWatch = { hero?.let { if (it.kind == Kind.LIVE) playLive(it) else open(it) } },
                     onFav = { hero?.let { favs.toggle(it.id) } })
             }
             if (kind != null && err == null && list != null) item(key = "chips") {
                 LazyRow(contentPadding = PaddingValues(horizontal = 80.dp, vertical = 22.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    item { Pill("All", sel == 0) { catSel[tab] = 0 } }
-                    items(cats.size) { i -> Pill(cats[i], sel == i + 1) { catSel[tab] = i + 1 } }
+                    item { Pill("All", sel == 0, Modifier.focusRequester(chipFirst).focusProperties { down = chipDown }) { catSel[tab] = 0 } }
+                    items(cats.size) { i -> Pill(cats[i], sel == i + 1, Modifier.focusProperties { down = chipDown }) { catSel[tab] = i + 1 } }
                 }
             }
             when {
@@ -130,10 +138,10 @@ fun HomeScreen(
                 shelves.isEmpty() && tab == 0 -> item { Estate("No favourites yet", "Hold OK on any channel, movie or show to add it here.") }
                 shelves.isEmpty() && tab == 4 -> item { Estate("Your library is empty", "Favourites and recently watched titles appear here.") }
                 shelves.isEmpty() -> item { Estate("Nothing here yet", "This section has no titles.") }
-                else -> items(shelves) { sh -> ShelfRow(sh.title, sh.items, epg, now, cfg, playLive, open, onHold) }
+                else -> itemsIndexed(shelves) { si, sh -> ShelfRow(sh.title, sh.items, epg, now, cfg, playLive, open, onHold, if (si == 0) firstCard else null) }
             }
         }
-        TopBar(tab, { tab = it }, cfg, creds, now, wx, navFocus, { onSearch(kind) }, onSettings)
+        TopBar(tab, { tab = it }, cfg, creds, now, wx, navFocus, afterTop, { onSearch(kind) }, onSettings)
     }
 }
 
@@ -149,7 +157,7 @@ fun Estate(title: String, text: String, button: String? = null, onClick: () -> U
 
 @Composable
 private fun TopBar(
-    tab: Int, onTab: (Int) -> Unit, cfg: Cfg, creds: Creds, now: Long, wx: Pair<Double, Int>?, firstFocus: FocusRequester,
+    tab: Int, onTab: (Int) -> Unit, cfg: Cfg, creds: Creds, now: Long, wx: Pair<Double, Int>?, firstFocus: FocusRequester, downTarget: FocusRequester,
     onSearch: () -> Unit, onSettings: () -> Unit
 ) {
     val who = cfg.name.ifBlank { creds.user }
@@ -169,12 +177,12 @@ private fun TopBar(
         }
         Row(Modifier.align(Alignment.Center).glass(RoundedCornerShape(50)).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             TABS.forEachIndexed { i, t ->
-                Foc(if (i == 0) Modifier.focusRequester(firstFocus) else Modifier, shape = RoundedCornerShape(50), restBg = if (i == tab) Color(0x29FFFFFF) else Color.Transparent, focusBg = Color(0x40FFFFFF), onClick = { onTab(i) }) {
+                Foc((if (i == 0) Modifier.focusRequester(firstFocus) else Modifier).focusProperties { down = downTarget }, shape = RoundedCornerShape(50), restBg = if (i == tab) Color(0x29FFFFFF) else Color.Transparent, focusBg = Color(0x40FFFFFF), onClick = { onTab(i) }) {
                     Text(t, color = if (i == tab) Color.White else C.t2, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                         modifier = Modifier.padding(horizontal = 28.dp, vertical = 12.dp))
                 }
             }
-            Foc(shape = RoundedCornerShape(50), focusBg = Color(0x40FFFFFF), onClick = onSearch) {
+            Foc(Modifier.focusProperties { down = downTarget }, shape = RoundedCornerShape(50), focusBg = Color(0x40FFFFFF), onClick = onSearch) {
                 Icon(Icons.Rounded.Search, "Search", tint = C.t2, modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp).size(24.dp))
             }
         }
@@ -188,7 +196,7 @@ private fun TopBar(
                 modifier = Modifier.glass(RoundedCornerShape(50)).padding(horizontal = 20.dp, vertical = 10.dp)
             )
             Text(fmtTime(now, cfg.h24), color = C.t2, fontSize = 20.sp)
-            Foc(shape = CircleShape, restBg = Color(0xFF8AB4F8), onClick = onSettings) {
+            Foc(Modifier.focusProperties { down = downTarget }, shape = CircleShape, restBg = Color(0xFF8AB4F8), onClick = onSettings) {
                 Text(who.firstOrNull()?.uppercase() ?: "S", color = C.bg, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.size(44.dp).wrapContentSize(Alignment.Center))
             }
@@ -199,16 +207,18 @@ private fun TopBar(
 @Composable
 private fun Hero(
     m: Media?, count: Int, idx: Int, epg: Map<String, List<Prog>>, now: Long, fav: Boolean,
+    focus: FocusRequester, below: FocusRequester,
     onWatch: () -> Unit, onFav: () -> Unit
 ) {
     Box(Modifier.fillMaxWidth().height(626.dp)) {
         Crossfade(m, animationSpec = tween(500), label = "hero") { x ->
             Box(Modifier.fillMaxSize()) {
-                GenArt(x?.name ?: "none", Modifier.fillMaxSize())
+                if (x?.kind == Kind.LIVE) Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(Color(0xFF1E1E26), C.bg))))
+                else GenArt(x?.name ?: "none", Modifier.fillMaxSize())
                 if (x != null && x.img != null) {
                     if (x.kind == Kind.LIVE) AsyncImage(x.img, null, contentScale = ContentScale.Fit,
                         modifier = Modifier.align(Alignment.CenterEnd).padding(end = 240.dp, top = 40.dp).size(360.dp))
-                    else AsyncImage(x.img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().blur(28.dp).alpha(0.75f))
+                    else AsyncImage(x.img, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().alpha(0.55f))
                 }
             }
         }
@@ -227,14 +237,14 @@ private fun Hero(
                 modifier = Modifier.widthIn(max = 760.dp))
             Spacer(Modifier.height(26.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Foc(shape = RoundedCornerShape(50), restBg = Color.White, onClick = onWatch) {
+                Foc(Modifier.focusRequester(focus).focusProperties { down = below }, shape = RoundedCornerShape(50), restBg = Color.White, onClick = onWatch) {
                     Row(Modifier.padding(horizontal = 34.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.PlayArrow, null, tint = C.bg, modifier = Modifier.size(26.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(if (m.kind == Kind.SERIES) "Episodes" else "Watch Now", color = C.bg, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
-                Foc(shape = RoundedCornerShape(50), restBg = C.glass, focusBg = Color(0x40FFFFFF), onClick = onFav) {
+                Foc(Modifier.focusProperties { down = below }, shape = RoundedCornerShape(50), restBg = C.glass, focusBg = Color(0x40FFFFFF), onClick = onFav) {
                     Text(if (fav) "Remove Favourite" else "+ Favourite", fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 34.dp, vertical = 16.dp))
                 }
@@ -251,24 +261,25 @@ private fun Hero(
 @Composable
 fun ShelfRow(
     title: String, list: List<Media>, epg: Map<String, List<Prog>>, now: Long, cfg: Cfg,
-    playLive: (Media) -> Unit, open: (Media) -> Unit, onHold: (Media) -> Unit
+    playLive: (Media) -> Unit, open: (Media) -> Unit, onHold: (Media) -> Unit, firstFocus: FocusRequester? = null
 ) {
     Column {
         Text(title, fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 80.dp, top = 8.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 80.dp, vertical = 24.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            items(list) { m ->
-                if (m.kind == Kind.LIVE) LiveCard(m, epg[m.id], now, { playLive(m) }, { onHold(m) })
-                else PosterCard(m, { open(m) }, { onHold(m) })
+            itemsIndexed(list) { i, m ->
+                val mod = if (i == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier
+                if (m.kind == Kind.LIVE) LiveCard(m, epg[m.id], now, { playLive(m) }, { onHold(m) }, mod)
+                else PosterCard(m, { open(m) }, { onHold(m) }, mod)
             }
         }
     }
 }
 
 @Composable
-fun LiveCard(m: Media, progs: List<Prog>?, now: Long, onClick: () -> Unit, onLong: () -> Unit) {
+fun LiveCard(m: Media, progs: List<Prog>?, now: Long, onClick: () -> Unit, onLong: () -> Unit, modifier: Modifier = Modifier) {
     val (cur, nxt) = progs.orEmpty().nowNext(now)
     Column(Modifier.width(352.dp)) {
-        Foc(Modifier.size(352.dp, 198.dp), onLong = onLong, onClick = onClick) {
+        Foc(modifier.size(352.dp, 198.dp), onLong = onLong, onClick = onClick) {
             Art(m.img, m.name, Modifier.fillMaxSize(), fit = true)
             if (cur != null) Box(Modifier.align(Alignment.BottomStart).padding(12.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x4DFFFFFF))) {
                 val frac = ((now - cur.start).toFloat() / (cur.end - cur.start).coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -291,9 +302,9 @@ fun LiveCard(m: Media, progs: List<Prog>?, now: Long, onClick: () -> Unit, onLon
 }
 
 @Composable
-fun PosterCard(m: Media, onClick: () -> Unit, onLong: () -> Unit) {
+fun PosterCard(m: Media, onClick: () -> Unit, onLong: () -> Unit, modifier: Modifier = Modifier) {
     Column(Modifier.width(200.dp)) {
-        Foc(Modifier.size(200.dp, 300.dp), onLong = onLong, onClick = onClick) { Art(m.img, m.name, Modifier.fillMaxSize()) }
+        Foc(modifier.size(200.dp, 300.dp), onLong = onLong, onClick = onClick) { Art(m.img, m.name, Modifier.fillMaxSize()) }
         Text(m.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp))
         Text(listOfNotNull(m.cat, m.rating).joinToString(" \u00b7 "), color = C.t2, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
