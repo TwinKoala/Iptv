@@ -138,6 +138,31 @@ object Repo {
         return out
     }
 
+    /** A provider's get.php?username=..&password=.. link is really an Xtream login: use the full API (guide, categories, movies, shows). */
+    fun normalize(c: Creds): Creds {
+        if (c.user.isNotBlank()) return c
+        return try {
+            val original = c.server.trim()
+            if (original.contains("://") &&
+                !original.startsWith("http://", ignoreCase = true) &&
+                !original.startsWith("https://", ignoreCase = true)) return c
+            val u = java.net.URI(norm(original))
+            val scheme = u.scheme?.lowercase()
+            if (scheme !in setOf("http", "https") || u.host == null || u.userInfo != null) return c
+            val path = u.rawPath ?: return c
+            if (!path.endsWith("/get.php", ignoreCase = true)) return c
+            val q = (u.rawQuery ?: "").split("&").mapNotNull {
+                val i = it.indexOf('=')
+                if (i > 0) it.substring(0, i) to java.net.URLDecoder.decode(it.substring(i + 1), "UTF-8") else null
+            }.toMap()
+            val user = q["username"]; val pass = q["password"]
+            if (!user.isNullOrBlank() && pass != null) {
+                val port = if (u.port > 0) ":${u.port}" else ""
+                Creds("$scheme://${u.host}$port${path.substringBeforeLast('/')}", user, pass)
+            } else c
+        } catch (e: Exception) { c }
+    }
+
     fun verify(c: Creds) {
         if (c.user.isBlank()) { m3u(c.server); return }
         val t = get(api(c)).trim()
@@ -157,6 +182,7 @@ object Repo {
                 // Stream URLs include credentials. Don't send them to a different host or downgrade HTTPS.
                 if (reported != null &&
                     reported.host.equals(configured.host, ignoreCase = true) &&
+                    (configured.path.isEmpty() || configured.path == "/") &&
                     reported.userInfo == null && reported.query == null && reported.ref == null &&
                     (reported.path.isEmpty() || reported.path == "/") &&
                     (reported.protocol == "https" || (reported.protocol == "http" && configured.protocol == "http"))
@@ -167,8 +193,14 @@ object Repo {
         }
     }
 
-    private fun dec(s: String): String =
-        try { String(android.util.Base64.decode(s, android.util.Base64.DEFAULT)).ifBlank { s } } catch (e: Exception) { s }
+    private fun dec(s: String): String = try {
+        val d = String(android.util.Base64.decode(s, android.util.Base64.DEFAULT), Charsets.UTF_8)
+        if (d.isBlank() || d.any { it == '\uFFFD' || (it.isISOControl() && it != '\n') }) s else d
+    } catch (e: Exception) { s }
+
+    private fun parseTime(s: String): Long? = try {
+        java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).apply { isLenient = false }.parse(s)?.time
+    } catch (e: Exception) { null }
 
     /** Now / next programmes for a live channel (Xtream short EPG). */
     fun epg(c: Creds, streamId: String): List<Prog> {
@@ -179,9 +211,9 @@ object Repo {
         val out = ArrayList<Prog>()
         for (i in 0 until a.length()) {
             val o = a.getJSONObject(i)
-            val st = o.optString("start_timestamp").toLongOrNull() ?: continue
-            val en = o.optString("stop_timestamp").toLongOrNull() ?: continue
-            out.add(Prog(dec(o.optString("title")), st * 1000, en * 1000))
+            val st = o.optString("start_timestamp").toLongOrNull()?.times(1000) ?: parseTime(o.optString("start")) ?: continue
+            val en = o.optString("stop_timestamp").toLongOrNull()?.times(1000) ?: parseTime(o.optString("end")) ?: continue
+            out.add(Prog(dec(o.optString("title")), st, en))
         }
         return out.sortedBy { it.start }
     }

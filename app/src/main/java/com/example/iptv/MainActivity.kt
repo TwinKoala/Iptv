@@ -135,10 +135,22 @@ fun App() {
             prefs.edit().putLong("synced_" + Cache.key(c), lastSync).apply()
         }
     }
-    fun login(c: Creds, restoreSaved: Boolean = false) {
+    fun login(c0: Creds, restoreSaved: Boolean = false) {
         loggingIn = true; loginErr = null; loginStatus = "Checking your account\u2026"; loginProgress = 0.15f
         scope.launch {
             try {
+                // Keep existing saved accounts on their original mode and cache key.
+                // New M3U logins may opt into the provider API if the same host accepts them.
+                var alreadyVerified = false
+                val c = if (restoreSaved) c0 else withContext(Dispatchers.IO) {
+                    val candidate = Repo.normalize(c0)
+                    if (candidate == c0) c0 else try {
+                        Repo.verify(candidate)
+                        alreadyVerified = true
+                        candidate
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (_: Exception) { c0 }
+                }
                 val cachedLive = if (restoreSaved) withContext(Dispatchers.IO) { Cache.load(dir, c, Kind.LIVE) } else null
                 if (cachedLive != null) {
                     // Synced before: open straight away, no progress bar.
@@ -153,7 +165,7 @@ fun App() {
                     }
                     if (System.currentTimeMillis() - lastSync > 24 * 3600_000L) silentRefresh(c)
                 } else {
-                    withContext(Dispatchers.IO) { Repo.verify(c) }
+                    if (!alreadyVerified) withContext(Dispatchers.IO) { Repo.verify(c) }
                     loginStatus = "Loading channels\u2026"; loginProgress = 0.55f
                     val l = withContext(Dispatchers.IO) { Repo.fetch(c, Kind.LIVE) }
                     data[Kind.LIVE] = l

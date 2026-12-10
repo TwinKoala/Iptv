@@ -41,7 +41,7 @@ import kotlinx.coroutines.withContext
 
 data class Shelf(val title: String, val items: List<Media>)
 
-private val TABS = listOf("For You", "Live", "Movies", "Shows", "Library")
+private val TABS = listOf("For You", "Live", "Movies", "Shows")
 
 private fun wxText(code: Int) = when (code) {
     0 -> "Clear"; 1, 2 -> "Partly cloudy"; 3 -> "Cloudy"; 45, 48 -> "Fog"
@@ -81,8 +81,7 @@ fun HomeScreen(
         0 -> favLive.take(4).ifEmpty { movies.orEmpty().take(4) }.ifEmpty { liveL.take(4) }
         1 -> liveL.take(4)
         2 -> movies.orEmpty().take(4)
-        3 -> series.orEmpty().take(4)
-        else -> (favLive + favVod).take(4).ifEmpty { recents.take(4) }
+        else -> series.orEmpty().take(4)
     }
     var heroIdx by remember(tab) { mutableIntStateOf(0) }
     LaunchedEffect(tab, heroItems.size, cfg.rotate) {
@@ -97,13 +96,12 @@ fun HomeScreen(
     val err = kind?.let { errs[it] }
     val shelves: List<Shelf> = remember(tab, list, sel, favLive, favVod, recents, liveL) {
         when {
-            tab == 0 -> listOfNotNull(
-                favLive.takeIf { it.isNotEmpty() }?.let { Shelf("Favourite Channels", it) },
-                favVod.takeIf { it.isNotEmpty() }?.let { Shelf("Favourite Movies & Shows", it) })
-                .ifEmpty { listOfNotNull(liveL.takeIf { it.isNotEmpty() }?.let { Shelf("Suggested channels \u00b7 hold OK to add a favourite", it.take(30)) }) }
-            tab == 4 -> listOfNotNull(
-                (favLive + favVod).takeIf { it.isNotEmpty() }?.let { Shelf("Favourites", it) },
-                recents.takeIf { it.isNotEmpty() }?.let { Shelf("Recently Watched", it) })
+            tab == 0 -> buildList {
+                if (favLive.isNotEmpty()) add(Shelf("Favourite Channels", favLive))
+                if (favVod.isNotEmpty()) add(Shelf("Favourite Movies & Shows", favVod))
+                if (recents.isNotEmpty()) add(Shelf("Recently Watched", recents))
+                if (favLive.isEmpty() && favVod.isEmpty() && liveL.isNotEmpty()) add(Shelf("Suggested channels \u00b7 hold OK to add a favourite", liveL.take(30)))
+            }
             list == null -> emptyList()
             sel == 0 -> cats.take(25).map { c -> Shelf(c, list.filter { it.cat == c }.take(20)) }
             else -> list.filter { it.cat == cats.getOrNull(sel - 1) }.chunked(8).mapIndexed { i, ch ->
@@ -136,7 +134,6 @@ fun HomeScreen(
                 err != null -> item { Estate("We couldn\u2019t load ${TABS[tab]}", err, "Try again") { kind?.let(retry) } }
                 kind != null && list == null -> item { Estate("Loading ${TABS[tab]}\u2026", "This can take a moment on large playlists.") }
                 shelves.isEmpty() && tab == 0 -> item { Estate("No favourites yet", "Hold OK on any channel, movie or show to add it here.") }
-                shelves.isEmpty() && tab == 4 -> item { Estate("Your library is empty", "Favourites and recently watched titles appear here.") }
                 shelves.isEmpty() -> item { Estate("Nothing here yet", "This section has no titles.") }
                 else -> itemsIndexed(shelves) { si, sh -> ShelfRow(sh.title, sh.items, epg, now, cfg, playLive, open, onHold, if (si == 0) firstCard else null) }
             }

@@ -121,8 +121,8 @@ fun LivePlayer(
             if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             if (guide) { guideTick++; return@onPreviewKeyEvent false }
             when (e.key) {
-                Key.DirectionUp, Key.ChannelUp -> { idx = (idx - 1 + n) % n; true }
-                Key.DirectionDown, Key.ChannelDown -> { idx = (idx + 1) % n; true }
+                Key.DirectionUp, Key.ChannelUp -> { idx = (idx + 1) % n; true }
+                Key.DirectionDown, Key.ChannelDown -> { idx = (idx - 1 + n) % n; true }
                 Key.DirectionCenter, Key.Enter -> if (err) false else { guide = true; guideTick++; true }
                 else -> { infoTick++; false }
             }

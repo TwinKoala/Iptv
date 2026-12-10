@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,12 +60,7 @@ fun HoldMenu(m: Media, fav: Boolean, onToggle: () -> Unit, onDismiss: () -> Unit
 }
 
 /* ---------- Search with on-screen QWERTY ---------- */
-private fun matches(m: Media, q: String, epg: Map<String, List<Prog>>, now: Long): Boolean {
-    if (q.isEmpty()) return true
-    if (m.name.contains(q, true) || m.cat.contains(q, true)) return true
-    if (m.kind == Kind.LIVE) return epg[m.id].orEmpty().nowNext(now).first?.title?.contains(q, true) == true
-    return false
-}
+private class Hay(val m: Media, val s: String)
 
 @Composable
 fun SearchScreen(
@@ -72,15 +69,39 @@ fun SearchScreen(
 ) {
     BackHandler(enabled = enabled, onBack = onClose)
     var q by remember { mutableStateOf("") }
-    val kinds = if (scope == null) listOf(Kind.LIVE, Kind.MOVIE, Kind.SERIES) else listOf(scope)
+    val kinds = remember(scope) { if (scope == null) listOf(Kind.LIVE, Kind.MOVIE, Kind.SERIES) else listOf(scope) }
     val label = when (scope) { null -> "Search channels, movies and shows"; Kind.LIVE -> "Search live channels"; Kind.MOVIE -> "Search movies"; Kind.SERIES -> "Search shows" }
     val live = data[Kind.LIVE]; val mov = data[Kind.MOVIE]; val ser = data[Kind.SERIES]
-    val shelves = remember(q, live, mov, ser, epg.size, scope) {
-        kinds.mapNotNull { k ->
-            val all = data[k].orEmpty().filter { matches(it, q, epg, now) }
-            if (all.isEmpty()) null
-            else Shelf("${when (k) { Kind.LIVE -> "Channels"; Kind.MOVIE -> "Movies"; Kind.SERIES -> "Shows" }} \u00b7 ${all.size}", all.take(40))
+
+    // Lower-cased search index, built once and off the main thread.
+    var index by remember { mutableStateOf<Map<Kind, List<Hay>>>(emptyMap()) }
+    LaunchedEffect(live, mov, ser, scope) {
+        index = withContext(Dispatchers.Default) {
+            kinds.associateWith { k -> data[k].orEmpty().map { Hay(it, (it.name + " " + it.cat).lowercase()) } }
         }
+    }
+    // Results are computed in the background after a short pause in typing, so every key press stays instant.
+    var shelves by remember { mutableStateOf<List<Shelf>>(emptyList()) }
+    var ready by remember { mutableStateOf(false) }
+    val epgSnapshot = if (q.isNotBlank() && Kind.LIVE in kinds) (epg as? SnapshotStateMap<String, List<Prog>>)?.toMap() ?: epg else emptyMap()
+    LaunchedEffect(q, index, epgSnapshot) {
+        if (index.isEmpty()) return@LaunchedEffect
+        if (q.isNotEmpty()) delay(220)
+        val query = q.trim().lowercase()
+        val epgCopy = epgSnapshot
+        shelves = withContext(Dispatchers.Default) {
+            kinds.mapNotNull { k ->
+                val hay = index[k].orEmpty()
+                var hits = hay.asSequence().filter { query.isEmpty() || it.s.contains(query) }.map { it.m }.take(60).toList()
+                if (k == Kind.LIVE && query.isNotEmpty() && hits.size < 60) {
+                    val ids = epgCopy.entries.filter { e -> e.value.nowNext(now).first?.title?.lowercase()?.contains(query) == true }.map { it.key }.toSet()
+                    if (ids.isNotEmpty()) hits = (hits + hay.asSequence().map { it.m }.filter { it.id in ids }.take(60)).distinctBy { it.id }.take(60)
+                }
+                if (hits.isEmpty()) null
+                else Shelf("${when (k) { Kind.LIVE -> "Channels"; Kind.MOVIE -> "Movies"; Kind.SERIES -> "Shows" }} \u00b7 ${if (hits.size >= 60) "60+" else hits.size.toString()}", hits)
+            }
+        }
+        ready = true
     }
     LaunchedEffect(shelves) { needEpg(shelves.flatMap { it.items }.filter { it.kind == Kind.LIVE }.take(30)) }
     val first = remember { FocusRequester() }
@@ -88,28 +109,19 @@ fun SearchScreen(
     val resDown = if (shelves.isNotEmpty()) Modifier.focusProperties { down = firstResult } else Modifier
     LaunchedEffect(Unit) { delay(120); try { first.requestFocus() } catch (_: Exception) {} }
 
-    Column(Modifier.fillMaxSize().background(C.bg).focusProperties { canFocus = enabled }.padding(top = 110.dp)) {
-        Text(label, color = C.t2, fontSize = 22.sp, modifier = Modifier.padding(start = 80.dp, bottom = 14.dp))
-        Row(Modifier.padding(start = 80.dp).width(920.dp).height(72.dp).glass(RoundedCornerShape(50)).padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Leave room for results beneath all five keyboard rows on a 960 × 540 dp TV layout.
+    val compact = LocalConfiguration.current.screenHeightDp < 800
+    Column(Modifier.fillMaxSize().background(C.bg).focusProperties { canFocus = enabled }.padding(top = if (compact) 40.dp else 96.dp)) {
+        Text(label, color = C.t2, fontSize = 22.sp, modifier = Modifier.padding(start = 80.dp, bottom = if (compact) 10.dp else 14.dp))
+        Row(Modifier.padding(start = 80.dp).width(810.dp).height(if (compact) 52.dp else 76.dp).glass(RoundedCornerShape(50)).padding(horizontal = 32.dp), verticalAlignment = Alignment.CenterVertically) {
             if (q.isEmpty()) Text("Type to search", color = C.t2, fontSize = 32.sp) else Text(q, fontSize = 32.sp, maxLines = 1)
             Box(Modifier.padding(start = 4.dp).width(3.dp).height(36.dp).background(Color.White))
         }
-        Column(Modifier.padding(start = 80.dp, top = 24.dp)) {
-            listOf("1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM").forEachIndexed { ri, row ->
-                Row(Modifier.padding(start = listOf(0, 0, 32, 64)[ri].dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    row.forEach { ch ->
-                        KeyBtn(ch.toString(), 64.dp, (if (ri == 1 && ch == 'Q') Modifier.focusRequester(first) else Modifier).then(if (ri == 3) resDown else Modifier)) {
-                            if (q.length < 24) q += ch.lowercaseChar()
-                        }
-                    }
-                    if (ri == 3) {
-                        KeyBtn("Space", 192.dp, resDown) { if (q.length < 24) q += " " }
-                        KeyBtn("\u232b", 120.dp, resDown) { q = q.dropLast(1) }
-                    }
-                }
-            }
+        Spacer(Modifier.height(if (compact) 12.dp else 18.dp))
+        Box(Modifier.padding(start = 80.dp)) {
+            Keyboard(first, resDown, compact, { if (q.length < 24) q += it }, { q = q.dropLast(1) }, { q = "" })
         }
-        if (shelves.isEmpty()) Text("No results for \u201c$q\u201d", color = C.t2, fontSize = 22.sp, modifier = Modifier.padding(horizontal = 80.dp, vertical = 40.dp))
+        if (ready && shelves.isEmpty()) Text("No results for \u201c$q\u201d", color = C.t2, fontSize = 22.sp, modifier = Modifier.padding(horizontal = 80.dp, vertical = 32.dp))
         else LazyColumn(Modifier.weight(1f)) {
             itemsIndexed(shelves) { si, sh -> ShelfRow(sh.title, sh.items, epg, now, cfg, playLive, open, onHold, if (si == 0) firstResult else null) }
         }
@@ -117,9 +129,32 @@ fun SearchScreen(
 }
 
 @Composable
-private fun KeyBtn(label: String, w: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, onClick: () -> Unit) =
-    Foc(modifier.size(w, 64.dp), shape = RoundedCornerShape(14.dp), restBg = C.glass, focusBg = Color(0x40FFFFFF), onClick = onClick) {
-        Text(label, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.align(Alignment.Center))
+private fun Keyboard(first: FocusRequester, down: Modifier, compact: Boolean, onKey: (String) -> Unit, onDelete: () -> Unit, onClear: () -> Unit) {
+    val rows = remember { listOf("1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM") }
+    val keyHeight = if (compact) 44.dp else 68.dp
+    val rowGap = if (compact) 6.dp else 10.dp
+    Column(Modifier.glass(RoundedCornerShape(28.dp)).padding(horizontal = 20.dp, vertical = if (compact) 10.dp else 20.dp), verticalArrangement = Arrangement.spacedBy(rowGap)) {
+        rows.forEachIndexed { ri, row ->
+            Row(Modifier.padding(start = listOf(0, 0, 34, 68)[ri].dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.forEach { ch ->
+                    val mod = if (ri == 1 && ch == 'Q') Modifier.focusRequester(first) else Modifier
+                    Key(ch.toString(), 68.dp, keyHeight, mod) { onKey(ch.lowercase()) }
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Key("Space", 322.dp, keyHeight, down) { onKey(" ") }
+            Key("Delete", 214.dp, keyHeight, down) { onDelete() }
+            Key("Clear", 214.dp, keyHeight, down) { onClear() }
+        }
+    }
+}
+
+@Composable
+private fun Key(label: String, w: androidx.compose.ui.unit.Dp, h: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, onClick: () -> Unit) =
+    Foc(modifier.size(w, h), shape = RoundedCornerShape(16.dp), scaleOn = 1.08f, restBg = Color(0x1AFFFFFF), focusBg = Color.White, onClick = onClick) { f ->
+        Text(label, color = if (f) C.bg else Color.White, fontSize = if (label.length > 1) 20.sp else 26.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.align(Alignment.Center))
     }
 
 /* ---------- Settings ---------- */
