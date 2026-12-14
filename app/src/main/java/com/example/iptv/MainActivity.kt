@@ -187,18 +187,60 @@ fun App() {
     LaunchedEffect(creds) { SyncWorker.schedule(ctx, creds != null && cfg.dailySync) }
     LaunchedEffect(online) { val c = creds; if (online && c != null) Kind.values().filter { it in errs }.forEach { load(c, it) } }
 
+    var xmltv by remember(creds) { mutableStateOf<Map<String, List<Prog>>>(emptyMap()) }
+    val liveChannels = data[Kind.LIVE]
+    val wantedGuideIds = remember(liveChannels) {
+        liveChannels.orEmpty().mapNotNull { it.epgId?.lowercase() }.toSet()
+    }
+    LaunchedEffect(creds, wantedGuideIds, online) {
+        val c = creds ?: return@LaunchedEffect
+        if (c.user.isBlank() || wantedGuideIds.isEmpty()) return@LaunchedEffect
+        val cached = withContext(Dispatchers.IO) { Cache.loadEpg(dir, c) }
+        val fresh = cached != null && cached.second in 0 until 6 * 3_600_000L &&
+            cached.first.keys.any { it in wantedGuideIds }
+        if (cached != null) xmltv = cached.first
+        if (!fresh && online) {
+            try {
+                val map = withContext(Dispatchers.IO) {
+                    Repo.xmltv(c, wantedGuideIds, System.currentTimeMillis())
+                }
+                if (creds == c && map.isNotEmpty()) {
+                    xmltv = map
+                    withContext(Dispatchers.IO) { Cache.saveEpg(dir, c, map) }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) {}
+        }
+    }
+    val visibleEpg = remember(liveChannels, xmltv, epg.toMap()) {
+        epg.toMutableMap().apply {
+            liveChannels.orEmpty().forEach { m ->
+                val g = m.epgId?.lowercase()?.let { xmltv[it] }
+                if (!g.isNullOrEmpty() && this[m.id].isNullOrEmpty()) this[m.id] = g
+            }
+        }
+    }
     fun needEpg(items: List<Media>) {
-        items.filter { !it.id.startsWith("x") && epg[it.id] == null }.forEach { epg[it.id] = emptyList() }
         val c = creds ?: return
         val t = System.currentTimeMillis()
-        val todo = items.filter { it.id.startsWith("x") && (epg[it.id] == null || t - (epgAt[it.id] ?: 0L) > 600_000L) }
-            .filter { epgAt[it.id] == null || t - (epgAt[it.id] ?: 0L) > 60_000L }.distinctBy { it.id }
+        val todo = items.filter { it.id.startsWith("x") && t - (epgAt[it.id] ?: 0L) > 600_000L }.distinctBy { it.id }
         if (todo.isEmpty()) return
         todo.forEach { epgAt[it.id] = t }
-        scope.launch(Dispatchers.IO) {
+        scope.launch {
             todo.chunked(4).forEach { batch ->
-                batch.map { m -> async { m.id to (try { Repo.epg(c, m.id.drop(1)) } catch (e: Exception) { emptyList<Prog>() }) } }
-                    .awaitAll().forEach { (id, l) -> epg[id] = l }
+                if (creds != c) return@launch
+                val results = withContext(Dispatchers.IO) {
+                    batch.map { m -> async {
+                        m.id to try { Repo.epg(c, m.id.drop(1)) }
+                        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: Exception) { null }
+                    } }.awaitAll()
+                }
+                if (creds != c) return@launch
+                results.forEach { (id, l) ->
+                    if (l != null) epg[id] = l
+                    else epgAt[id] = t - 540_000L
+                }
             }
         }
     }
@@ -234,16 +276,17 @@ fun App() {
             if (starting && loginErr == null) Splash(loginStatus)
             else LoginScreen(prefs, loggingIn, loginErr, loginStatus, loginProgress) { login(it) }
         } else {
-            HomeScreen(c, cfg, favs, top == Top.HOME, now, data, errs, epg, recents, { needEpg(it) }, { load(c, it) },
+            HomeScreen(c, cfg, favs, top == Top.HOME, now, data, errs, visibleEpg, recents, { needEpg(it) }, { load(c, it) },
                 { playLive(it) }, { openItem(it) }, { hold = it }, { k -> search = k; searching = true }, { settings = true })
-            if (searching) SearchScreen(search, data, epg, now, cfg, top == Top.SEARCH, { needEpg(it) }, { playLive(it) }, { openItem(it) }, { hold = it }) { searching = false }
+            if (searching) SearchScreen(search, data, visibleEpg, now, cfg, top == Top.SEARCH, { needEpg(it) }, { playLive(it) }, { openItem(it) }, { hold = it }) { searching = false }
             if (settings) SettingsScreen(cfg, favs,
-                Triple(data[Kind.LIVE].orEmpty().size, data[Kind.MOVIE].orEmpty().size, data[Kind.SERIES].orEmpty().size), top == Top.SETTINGS, lastSync, pending.isNotEmpty(), { syncAll(c) },
+                Triple(data[Kind.LIVE].orEmpty().size, data[Kind.MOVIE].orEmpty().size, data[Kind.SERIES].orEmpty().size),
+                "${visibleEpg.values.count { it.isNotEmpty() }} channels with guide data", top == Top.SETTINGS, lastSync, pending.isNotEmpty(), { syncAll(c) },
                 onSignOut = {
                     prefs.edit().remove("server").remove("user").remove("pass").apply()
                     SyncWorker.schedule(ctx, false)
                     Cache.clear(dir)
-                    settings = false; creds = null; data.clear(); errs.clear(); epg.clear()
+                    settings = false; creds = null; data.clear(); errs.clear(); epg.clear(); epgAt.clear(); xmltv = emptyMap()
                 }, onClose = { settings = false })
             detail?.let { m ->
                 MovieDetail(m, m.id in favs.ids, top == Top.DETAIL, onPlay = { vod = listOf(PlayItem(m.name, m.url, false, false)) to 0 },
@@ -253,7 +296,7 @@ fun App() {
                 SeriesScreen(c, m, m.id in favs.ids, top == Top.SERIES, { l, i -> vod = l to i }, { favs.toggle(m.id) }) { series = null }
             }
             vod?.let { (l, i) -> VodPlayer(l, i) { vod = null } }
-            live?.let { (l, i) -> LivePlayer(l, i, epg, now, cfg, online, { needEpg(it) }) { live = null } }
+            live?.let { (l, i) -> LivePlayer(l, i, visibleEpg, now, cfg, online, { needEpg(it) }) { live = null } }
             hold?.let { m -> HoldMenu(m, m.id in favs.ids, { favs.toggle(m.id) }) { hold = null } }
         }
         AnimatedVisibility(

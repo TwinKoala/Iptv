@@ -27,11 +27,21 @@ class SyncWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         try {
             Repo.clearCache()
             Repo.verify(c)
+            var liveList: List<Media> = emptyList()
             for (k in Kind.values()) {
                 val l = Repo.fetch(c, k)
                 if (!stillActive()) return@withContext Result.success()
+                if (k == Kind.LIVE) liveList = l
                 Cache.save(applicationContext.noBackupFilesDir, c, k, l)
             }
+            try {
+                val wanted = liveList.mapNotNull { it.epgId?.lowercase() }.toHashSet()
+                val g = Repo.xmltv(c, wanted, System.currentTimeMillis())
+                if (!stillActive()) return@withContext Result.success()
+                if (g.isNotEmpty()) Cache.saveEpg(applicationContext.noBackupFilesDir, c, g)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {}
+            if (!stillActive()) return@withContext Result.success()
             p.edit().putLong("synced_" + Cache.key(c), System.currentTimeMillis()).apply()
             Result.success()
         } catch (e: CancellationException) {

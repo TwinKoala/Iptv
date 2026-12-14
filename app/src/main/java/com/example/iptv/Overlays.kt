@@ -178,7 +178,7 @@ private fun <T> cycle(cur: T, opts: List<T>, d: Int): T = opts[(opts.indexOf(cur
 
 @Composable
 fun SettingsScreen(
-    cfg: Cfg, favs: Favs, counts: Triple<Int, Int, Int>, enabled: Boolean,
+    cfg: Cfg, favs: Favs, counts: Triple<Int, Int, Int>, guideInfo: String, enabled: Boolean,
     lastSync: Long, syncing: Boolean, onSync: () -> Unit,
     onSignOut: () -> Unit, onClose: () -> Unit
 ) {
@@ -214,6 +214,7 @@ fun SettingsScreen(
             item { SRow("Daily background sync", onOff(cfg.dailySync), { cfg.dailySync = !cfg.dailySync; cfg.save(); SyncWorker.schedule(ctx, cfg.dailySync) }) }
             item { SRow("Clear favourites", "${favs.ids.size} saved", { favs.clear(); note = "Favourites cleared." }) }
             item { SRow("Sign out", "", { onSignOut() }) }
+            item { SRow("Guide data", guideInfo, { }) }
             item { SRow("About", "${counts.first} channels \u00b7 ${counts.second} movies \u00b7 ${counts.third} shows", { }) }
         }
     }

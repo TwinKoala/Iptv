@@ -26,6 +26,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 object C {
     val bg = Color(0xFF0D0D11)
@@ -105,27 +108,49 @@ fun Foc(
 ) {
     var f by remember { mutableStateOf(false) }
     var fired by remember { mutableStateOf(false) }
+    var pressed by remember { mutableStateOf(false) }
     val s by animateFloatAsState(if (f) scaleOn else 1f, tween(350), label = "s")
     val a by animateFloatAsState(if (f) 1f else 0f, tween(350), label = "a")
     val click by rememberUpdatedState(onClick)
     val long by rememberUpdatedState(onLong)
+    val holdScope = rememberCoroutineScope()
+    var holdJob by remember { mutableStateOf<Job?>(null) }
     Box(
         modifier.zIndex(if (f) 1f else 0f).scale(s)
-            .onFocusChanged { f = it.isFocused; if (it.isFocused) onFocus?.invoke() }
+            .onFocusChanged {
+                val hadFocus = f
+                f = it.isFocused
+                if (f && !hadFocus) onFocus?.invoke()
+                if (hadFocus && !f) {
+                    holdJob?.cancel()
+                    holdJob = null
+                    pressed = false
+                    fired = false
+                }
+            }
             .shadow((18 * a).dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
             .clip(shape).background(if (f) focusBg else restBg)
             .border(if (f) 2.5.dp else 1.dp, if (f) Color.White else C.edge, shape)
             .onPreviewKeyEvent { e ->
+                // OK is handled here for every item. A key-up only counts if its key-down happened on THIS item,
+                // so the release of the press that opened a menu or the guide can never click what appears under it.
                 val ok = e.key == Key.DirectionCenter || e.key == Key.Enter || e.key == Key.NumPadEnter
-                if (!ok || long == null) false
+                if (!ok) false
                 else when (e.type) {
                     KeyEventType.KeyDown -> {
-                        val n = e.nativeKeyEvent
-                        if (n.repeatCount == 0) fired = false
-                        else if (n.isLongPress && !fired) { fired = true; long?.invoke() }
+                        if (e.nativeKeyEvent.repeatCount == 0) {
+                            pressed = true; fired = false; holdJob?.cancel()
+                            if (long != null) holdJob = holdScope.launch { delay(350); if (pressed) { fired = true; long?.invoke() } }
+                        }
                         true
                     }
-                    KeyEventType.KeyUp -> { if (!fired) click(); fired = false; true }
+                    KeyEventType.KeyUp -> {
+                        holdJob?.cancel()
+                        val was = pressed; pressed = false
+                        if (was && !fired) click()
+                        fired = false
+                        true
+                    }
                     else -> false
                 }
             }

@@ -8,6 +8,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -113,12 +116,18 @@ fun HomeScreen(
     val chipDown = if (shelves.isNotEmpty()) firstCard else FocusRequester.Default
     val afterHero = if (hasChips) chipFirst else chipDown
     val afterTop = if (hero != null) heroFocus else afterHero
+    val upTarget = if (hasChips) chipFirst else if (hero != null) heroFocus else navFocus
+    val listState = rememberLazyListState()
+    val sc = rememberCoroutineScope()
+    val topPx = with(LocalDensity.current) { 300.dp.roundToPx() }
+    val base = 1 + (if (hasChips) 1 else 0)
+    LaunchedEffect(tab) { listState.scrollToItem(0) }
     LaunchedEffect(shelves, hero) {
         needEpg((shelves.flatMap { it.items }.filter { it.kind == Kind.LIVE }.take(40)) + listOfNotNull(hero).filter { it.kind == Kind.LIVE })
     }
 
     Box(Modifier.fillMaxSize().background(C.bg).focusProperties { canFocus = enabled }) {
-        LazyColumn(contentPadding = PaddingValues(bottom = 120.dp)) {
+        LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 220.dp)) {
             item(key = "hero") {
                 Hero(hero, heroItems.size, heroIdx % maxOf(1, heroItems.size), epg, now, hero != null && hero.id in favs.ids, heroFocus, afterHero,
                     onWatch = { hero?.let { if (it.kind == Kind.LIVE) playLive(it) else open(it) } },
@@ -135,7 +144,9 @@ fun HomeScreen(
                 kind != null && list == null -> item { Estate("Loading ${TABS[tab]}\u2026", "This can take a moment on large playlists.") }
                 shelves.isEmpty() && tab == 0 -> item { Estate("No favourites yet", "Hold OK on any channel, movie or show to add it here.") }
                 shelves.isEmpty() -> item { Estate("Nothing here yet", "This section has no titles.") }
-                else -> itemsIndexed(shelves) { si, sh -> ShelfRow(sh.title, sh.items, epg, now, cfg, playLive, open, onHold, if (si == 0) firstCard else null) }
+                else -> itemsIndexed(shelves) { si, sh -> ShelfRow(sh.title, sh.items, epg, now, cfg, playLive, open, onHold, if (si == 0) firstCard else null, if (si == 0) upTarget else null) {
+                    sc.launch { if (si == 0) listState.animateScrollToItem(0) else listState.animateScrollToItem(base + si, -topPx) }
+                } }
             }
         }
         TopBar(tab, { tab = it }, cfg, creds, now, wx, navFocus, afterTop, { onSearch(kind) }, onSettings)
@@ -258,25 +269,27 @@ private fun Hero(
 @Composable
 fun ShelfRow(
     title: String, list: List<Media>, epg: Map<String, List<Prog>>, now: Long, cfg: Cfg,
-    playLive: (Media) -> Unit, open: (Media) -> Unit, onHold: (Media) -> Unit, firstFocus: FocusRequester? = null
+    playLive: (Media) -> Unit, open: (Media) -> Unit, onHold: (Media) -> Unit, firstFocus: FocusRequester? = null,
+    upTo: FocusRequester? = null, onFocused: (() -> Unit)? = null
 ) {
     Column {
         Text(title, fontSize = 22.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 80.dp, top = 8.dp))
         LazyRow(contentPadding = PaddingValues(horizontal = 80.dp, vertical = 24.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             itemsIndexed(list) { i, m ->
-                val mod = if (i == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier
-                if (m.kind == Kind.LIVE) LiveCard(m, epg[m.id], now, { playLive(m) }, { onHold(m) }, mod)
-                else PosterCard(m, { open(m) }, { onHold(m) }, mod)
+                val mod = (if (i == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)
+                    .then(if (upTo != null) Modifier.focusProperties { up = upTo } else Modifier)
+                if (m.kind == Kind.LIVE) LiveCard(m, epg[m.id], now, { playLive(m) }, { onHold(m) }, mod, onFocused)
+                else PosterCard(m, { open(m) }, { onHold(m) }, mod, onFocused)
             }
         }
     }
 }
 
 @Composable
-fun LiveCard(m: Media, progs: List<Prog>?, now: Long, onClick: () -> Unit, onLong: () -> Unit, modifier: Modifier = Modifier) {
+fun LiveCard(m: Media, progs: List<Prog>?, now: Long, onClick: () -> Unit, onLong: () -> Unit, modifier: Modifier = Modifier, onFocus: (() -> Unit)? = null) {
     val (cur, nxt) = progs.orEmpty().nowNext(now)
     Column(Modifier.width(352.dp)) {
-        Foc(modifier.size(352.dp, 198.dp), onLong = onLong, onClick = onClick) {
+        Foc(modifier.size(352.dp, 198.dp), onFocus = onFocus, onLong = onLong, onClick = onClick) {
             Art(m.img, m.name, Modifier.fillMaxSize(), fit = true)
             if (cur != null) Box(Modifier.align(Alignment.BottomStart).padding(12.dp).fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color(0x4DFFFFFF))) {
                 val frac = ((now - cur.start).toFloat() / (cur.end - cur.start).coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -299,9 +312,9 @@ fun LiveCard(m: Media, progs: List<Prog>?, now: Long, onClick: () -> Unit, onLon
 }
 
 @Composable
-fun PosterCard(m: Media, onClick: () -> Unit, onLong: () -> Unit, modifier: Modifier = Modifier) {
+fun PosterCard(m: Media, onClick: () -> Unit, onLong: () -> Unit, modifier: Modifier = Modifier, onFocus: (() -> Unit)? = null) {
     Column(Modifier.width(200.dp)) {
-        Foc(modifier.size(200.dp, 300.dp), onLong = onLong, onClick = onClick) { Art(m.img, m.name, Modifier.fillMaxSize()) }
+        Foc(modifier.size(200.dp, 300.dp), onFocus = onFocus, onLong = onLong, onClick = onClick) { Art(m.img, m.name, Modifier.fillMaxSize()) }
         Text(m.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 14.dp))
         Text(listOfNotNull(m.cat, m.rating).joinToString(" \u00b7 "), color = C.t2, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }

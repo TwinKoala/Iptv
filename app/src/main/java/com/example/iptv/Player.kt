@@ -123,7 +123,7 @@ fun LivePlayer(
             when (e.key) {
                 Key.DirectionUp, Key.ChannelUp -> { idx = (idx + 1) % n; true }
                 Key.DirectionDown, Key.ChannelDown -> { idx = (idx - 1 + n) % n; true }
-                Key.DirectionCenter, Key.Enter -> if (err) false else { guide = true; guideTick++; true }
+                Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> if (err) false else { guide = true; guideTick++; true }
                 else -> { infoTick++; false }
             }
         }
